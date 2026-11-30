@@ -479,27 +479,49 @@ Sem. 1 : Phases 0+1+2 · Sem. 2 : Phases 3+4 · Sem. 3 : Phases 5+6 · Sem. 4 : 
 
 ---
 
-## 7.2 Répartition des 3 membres (anti-conflits Git)
+## 7.2 Répartition à 2 : RETR0 & kpajro (plan de rattrapage au 30 nov.)
 
-Le principe : **un module = un propriétaire**. On ne modifie jamais le module d'un autre sans PR.
+> Mise à jour du 30/11 : l'équipe compte **2 membres**. Au 30/11, `main` contient seulement le socle BDD (schéma, migrations, `/healthz`), le thème TUI et la config. Les fonctionnalités F1→F12 restent à faire en **9 jours ouvrés** avant le gel du **11 déc.**
+> Découpage **par côté fonctionnel, en tranches verticales**. Chaque branche livre l'API, l'`apiclient` et l'écran TUI de sa fonctionnalité. Chaque PR est donc démontrable seule.
 
-| | **Membre A — Backend / Données** | **Membre B — TUI Client** | **Membre C — TUI Admin + SSH** |
-|---|---|---|---|
-| Dossiers | `internal/domain`, `internal/store/*`, `internal/service/*`, `internal/httpapi/*`, `internal/apiclient`, `internal/bizid`, `internal/security` | `internal/tui/theme`, `internal/tui/widgets`, `internal/tui/client/*` | `internal/tui/admin/*`, `internal/sshserver`, `cmd/sshcli` |
-| Binaires | `cmd/server` | `cmd/client` | `cmd/admin`, `cmd/sshserver` |
-| Livraison | F10, F1, F2, F3, F4, F5, F6, F7, F8 (API) | F9 client, F11 client, UX de F1→F5 | F9 admin, F11 admin, F12, UX de F6→F8 |
-| Points d'appui | fournit `apiclient` (contrat HTTP typé) aux 2 autres | fournit `theme` + `widgets` à C (PR) | fournit le serveur SSH à A (PR) |
+| | **RETR0 — Socle + côté client** | **kpajro — Côté admin + SSH** |
+|---|---|---|
+| Points | F1, F2, F3, F4, F5, F9/F11 client (≈ 12 pts) | F6, F7, F8, F9/F11 admin, F12 (≈ 8 pts + SSH, plus risqué) |
+| Packages | `internal/domain`, `internal/bizid`, `internal/security`, `internal/httpapi` (socle), `internal/apiclient` (socle), `internal/tui/client/*`, `internal/tui/widgets` | `internal/tui/admin/*`, `internal/sshserver`, `cmd/sshcli`, `scripts/seed.go` |
+| Binaires | `cmd/server` (câblage), `cmd/client` | `cmd/admin`, `cmd/sshcli` |
+
+### Branches et PR (toutes ciblent `main`)
+
+| # | Branche | Contenu | Dépend de | Échéance |
+|---|---|---|---|---|
+| R1 | `retr0/socle` | `domain` (structs, **statuts + transitions**), `bizid`, `security` (bcrypt, token HMAC, Luhn), `httpapi` (router, erreurs JSON, middlewares `RequireAuth`/`RequireAdmin`), base `apiclient`, modèle racine TUI client + navigation, **interfaces `Store`** (dont `Orders`) | — | **mar. 1 déc** ⚠️ bloquant |
+| K1 | `kpajro/tui-admin-socle` | modèle racine TUI admin + navigation + dashboard sur données factices, spike `cmd/sshcli` (dial + pty), `scripts/seed.go` | — | mar. 1 déc |
+| R2 | `retr0/auth` | F1 : register/confirm/login/forgot/reset + écrans TUI | R1 | jeu. 3 déc |
+| K2 | `kpajro/admin-produits` | F8 : CRUD `/admin/products` (`PDT-…`) + écran admin | R1 | jeu. 3 déc |
+| R3 | `retr0/catalogue` | F2 : `/products` (filtres, tri, pagination), `/products/{id}`, `/categories` + écran catalogue | R1 | sam. 5 déc |
+| K3 | `kpajro/admin-utilisateurs` | F7 : CRUD + confirmation `/admin/users` + écran admin | R1, R2 | sam. 5 déc |
+| R4 | `retr0/panier` | F3 : panier `BSK-…` persisté, quantités, total TTC + écran panier | R3 | lun. 7 déc |
+| K4 | `kpajro/admin-commandes` | F6 : **implémentation du store `Orders`** (création transactionnelle `CMD-…`, statuts), `/admin/orders` + écran admin | R1 | mar. 8 déc |
+| R5 | `retr0/commandes-paiement` | F4, F5 : `POST /orders` (panier → commande via store `Orders`), pay (Luhn, cartes de démo), cancel, historique + écrans | R4, K4 | jeu. 10 déc |
+| K5 | `kpajro/ssh` | F12 : serveur SSH (clé hôte, rôle → TUI), `cmd/sshcli connect --mode client\|admin`, resize | K1 | jeu. 10 déc |
+| — | `retr0/docs-soutenance` / `kpajro/tests-ci` | README, `docs/`, script de démo / `go test`, CI `go vet` | tout | 12 → 17 déc |
+
+**Point de couplage unique** : la création de commande. R1 définit l'interface `store.Orders` (`Create(ctx, userID, items)`, `UpdateStatus`, `ListAll`, `ListByUser`). K4 l'implémente pour l'admin, et R5 la réutilise pour le checkout. Il n'y a donc qu'une seule transaction panier → commande dans le code.
 
 ### Règles de non-conflit
-1. **`internal/domain` et `internal/apiclient` appartiennent à A.** B et C n'y touchent pas : ils définissent leurs propres **view-models** dans leur package `tui/...` (découplage propre, et bonne réponse en soutenance sur le MVVM).
-2. **`internal/tui/theme` et `internal/tui/widgets` appartiennent à B.** C envoie une PR pour y ajouter un widget.
-3. **`cmd/sshserver` est un binaire séparé** de `cmd/server` : C ne touche jamais au code de A, et le serveur SSH se connecte à l'API via `PGO_API_URL` (aucun couplage direct).
-4. Le **contrat d'API est figé en fin de S1** (`docs/api.md` = source de vérité). Toute évolution passe par une PR de A.
+1. **Un fichier = un propriétaire.** Le socle (R1) découpe le code par fichier dès le départ :
+   - routes : `httpapi/routes_auth.go`, `routes_catalog.go`, `routes_cart.go`, `routes_orders.go` (RETR0) et `httpapi/routes_admin_*.go` (kpajro). `router.go` ne fait qu'appeler ces fonctions et ne bouge plus après R1.
+   - `apiclient` : `auth.go`, `catalog.go`, `cart.go`, `orders.go` (RETR0) et `admin_*.go` (kpajro).
+   - store : `postgres/users.go`, `products.go`, `carts.go` (RETR0) ; `postgres/orders.go`, `products_admin.go`, `users_admin.go` (kpajro).
+2. `internal/domain`, `httpapi/router.go` et les middlewares appartiennent à RETR0, et `internal/tui/theme` à kpajro (auteur). Toute modif sur le code de l'autre passe par une PR qu'il relit.
+3. **Le contrat d'API (section 4) est figé.** Une route qui change implique une mise à jour de `PLAN.md` § 4 dans la même PR.
+4. Avant d'attaquer K2/K3/K4, kpajro rebase sur `main` **dès que R1 est mergée**.
 
-### Rituel Git (30 min chaque vendredi)
-- Branches longues : `dev/a-backend`, `dev/b-tui-client`, `dev/c-tui-admin-ssh`.
-- Merge dans `integration` le vendredi, **testé à trois** (`make run-server` + TUI) avant merge dans `main`.
-- Un **tag par feature** : `v0.3-cart`, `v0.5-order`… → historique narratif pour la soutenance.
+### Rituel Git
+- Une PR par branche, ouverte **en draft dès le premier commit**, relue et mergée par **l'autre** membre (squash merge).
+- Les branches sont courtes : on rebase sur `main` chaque matin, on merge dès que c'est vert (`go vet ./... && go test ./...`), sans branche `integration`.
+- Point de 15 min chaque soir : ce qui est mergé, ce qui bloque.
+- Un **tag par jalon** : `v0.2-socle`, `v0.3-auth`, `v0.5-cart`, `v0.7-order`, `v0.9-ssh`, `v1.0`.
 - Commits conventionnels : `feat(cart): ajout de la modification de quantité`.
 
 ### Pour la soutenance
